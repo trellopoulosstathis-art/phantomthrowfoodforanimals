@@ -1,0 +1,274 @@
+-- PhantomAutoFarmUI.lua
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+local Remotes = ReplicatedStorage:WaitForChild("Remotes")
+local Throw_Start = Remotes:WaitForChild("Throw_Start")
+local Throw_Resolve = Remotes:WaitForChild("Throw_Resolve")
+local Throw_Complete = Remotes:WaitForChild("Throw_Complete")
+
+local FARM_POSITION = Vector3.new(-2.2417, 5.2000, -39.8359)
+
+-- ASSUMPTION: fixed accuracy roll since there's no real input for the
+-- throw-timing minigame in automation. Adjust if results look bad.
+local ACCURACY_VALUE = 0.95
+
+local AutoThrow = false
+
+-- ===== CORE LOGIC =====
+
+local function getHRP()
+    local character = LocalPlayer.Character
+    if not character then return nil end
+    return character:FindFirstChild("HumanoidRootPart")
+end
+
+local function teleportTo(position)
+    local hrp = getHRP()
+    if not hrp then
+        warn("[PhantomAutoFarm] No HumanoidRootPart.")
+        return false
+    end
+    hrp.CFrame = CFrame.new(position)
+    return true
+end
+
+local function doThrowCycle()
+    local startOk, startResult = pcall(function()
+        return Throw_Start:InvokeServer()
+    end)
+    if not startOk or not startResult or not startResult.Ok then
+        warn("[PhantomAutoFarm] Throw_Start failed: " .. tostring(startResult))
+        return false
+    end
+
+    local resolveOk, resolveResult = pcall(function()
+        return Throw_Resolve:InvokeServer(ACCURACY_VALUE)
+    end)
+    if not resolveOk or not resolveResult or not resolveResult.Ok then
+        warn("[PhantomAutoFarm] Throw_Resolve failed: " .. tostring(resolveResult))
+        return false
+    end
+
+    local flightTime = resolveResult.FlightTime or 6
+    task.wait(flightTime)
+
+    local completeOk, completeResult = pcall(function()
+        return Throw_Complete:InvokeServer()
+    end)
+    if not completeOk or not completeResult or not completeResult.Ok then
+        warn("[PhantomAutoFarm] Throw_Complete failed: " .. tostring(completeResult))
+        return false
+    end
+
+    print("[PhantomAutoFarm] Threw: " .. tostring(resolveResult.DisplayName)
+        .. " (" .. tostring(resolveResult.Rarity) .. ")")
+    return true
+end
+
+local function autoThrowLoop()
+    while AutoThrow do
+        teleportTo(FARM_POSITION)
+        task.wait(0.3)
+        doThrowCycle()
+        task.wait(0.5)
+    end
+end
+
+-- ===== UI =====
+
+local PURPLE = Color3.fromRGB(138, 43, 226)
+local PURPLE_DARK = Color3.fromRGB(30, 20, 45)
+local PURPLE_PANEL = Color3.fromRGB(45, 28, 68)
+local WHITE = Color3.fromRGB(240, 240, 245)
+local GREY = Color3.fromRGB(160, 155, 170)
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "PhantomAutoFarmUI"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.Parent = PlayerGui
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.Size = UDim2.new(0, 300, 0, 160)
+MainFrame.Position = UDim2.new(0.5, -150, 0.5, -80)
+MainFrame.BackgroundColor3 = PURPLE_DARK
+MainFrame.BorderSizePixel = 0
+MainFrame.Active = true
+MainFrame.Parent = ScreenGui
+
+local MainCorner = Instance.new("UICorner")
+MainCorner.CornerRadius = UDim.new(0, 18) -- squircle radius
+MainCorner.Parent = MainFrame
+
+local MainStroke = Instance.new("UIStroke")
+MainStroke.Color = PURPLE
+MainStroke.Thickness = 2
+MainStroke.Parent = MainFrame
+
+-- Title bar
+local TitleBar = Instance.new("Frame")
+TitleBar.Name = "TitleBar"
+TitleBar.Size = UDim2.new(1, 0, 0, 44)
+TitleBar.BackgroundColor3 = PURPLE_PANEL
+TitleBar.BorderSizePixel = 0
+TitleBar.Parent = MainFrame
+
+local TitleCorner = Instance.new("UICorner")
+TitleCorner.CornerRadius = UDim.new(0, 18)
+TitleCorner.Parent = TitleBar
+
+local TitleMask = Instance.new("Frame")
+TitleMask.Size = UDim2.new(1, 0, 0, 18)
+TitleMask.Position = UDim2.new(0, 0, 1, -18)
+TitleMask.BackgroundColor3 = PURPLE_PANEL
+TitleMask.BorderSizePixel = 0
+TitleMask.Parent = TitleBar
+
+local TitleLabel = Instance.new("TextLabel")
+TitleLabel.Size = UDim2.new(1, -20, 1, 0)
+TitleLabel.Position = UDim2.new(0, 16, 0, 0)
+TitleLabel.BackgroundTransparency = 1
+TitleLabel.Text = "Phantom Auto Farm"
+TitleLabel.TextColor3 = WHITE
+TitleLabel.Font = Enum.Font.GothamBold
+TitleLabel.TextSize = 16
+TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
+TitleLabel.Parent = TitleBar
+
+-- Dragging
+do
+    local dragging, dragStart, startPos
+    TitleBar.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = MainFrame.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            MainFrame.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + delta.X,
+                startPos.Y.Scale, startPos.Y.Offset + delta.Y
+            )
+        end
+    end)
+end
+
+-- Content container
+local Content = Instance.new("Frame")
+Content.Name = "Content"
+Content.Size = UDim2.new(1, -24, 1, -56)
+Content.Position = UDim2.new(0, 12, 0, 52)
+Content.BackgroundTransparency = 1
+Content.Parent = MainFrame
+
+local Layout = Instance.new("UIListLayout")
+Layout.FillDirection = Enum.FillDirection.Vertical
+Layout.Padding = UDim.new(0, 10)
+Layout.SortOrder = Enum.SortOrder.LayoutOrder
+Layout.Parent = Content
+
+-- Toggle builder
+local function createToggle(order, labelText)
+    local Row = Instance.new("Frame")
+    Row.Size = UDim2.new(1, 0, 0, 40)
+    Row.BackgroundColor3 = PURPLE_PANEL
+    Row.BorderSizePixel = 0
+    Row.LayoutOrder = order
+    Row.Parent = Content
+
+    local RowCorner = Instance.new("UICorner")
+    RowCorner.CornerRadius = UDim.new(0, 12)
+    RowCorner.Parent = Row
+
+    local Label = Instance.new("TextLabel")
+    Label.Size = UDim2.new(1, -70, 1, 0)
+    Label.Position = UDim2.new(0, 12, 0, 0)
+    Label.BackgroundTransparency = 1
+    Label.Text = labelText
+    Label.TextColor3 = WHITE
+    Label.Font = Enum.Font.Gotham
+    Label.TextSize = 14
+    Label.TextXAlignment = Enum.TextXAlignment.Left
+    Label.Parent = Row
+
+    local SwitchBg = Instance.new("Frame")
+    SwitchBg.Size = UDim2.new(0, 44, 0, 22)
+    SwitchBg.Position = UDim2.new(1, -56, 0.5, -11)
+    SwitchBg.BackgroundColor3 = Color3.fromRGB(70, 60, 85)
+    SwitchBg.BorderSizePixel = 0
+    SwitchBg.Parent = Row
+
+    local SwitchCorner = Instance.new("UICorner")
+    SwitchCorner.CornerRadius = UDim.new(1, 0)
+    SwitchCorner.Parent = SwitchBg
+
+    local Knob = Instance.new("Frame")
+    Knob.Size = UDim2.new(0, 18, 0, 18)
+    Knob.Position = UDim2.new(0, 2, 0.5, -9)
+    Knob.BackgroundColor3 = WHITE
+    Knob.BorderSizePixel = 0
+    Knob.Parent = SwitchBg
+
+    local KnobCorner = Instance.new("UICorner")
+    KnobCorner.CornerRadius = UDim.new(1, 0)
+    KnobCorner.Parent = Knob
+
+    local Button = Instance.new("TextButton")
+    Button.Size = UDim2.new(1, 0, 1, 0)
+    Button.BackgroundTransparency = 1
+    Button.Text = ""
+    Button.Parent = SwitchBg
+
+    local state = false
+
+    local function setVisual(on)
+        local knobGoal = on and UDim2.new(0, 24, 0.5, -9) or UDim2.new(0, 2, 0.5, -9)
+        local bgGoal = on and PURPLE or Color3.fromRGB(70, 60, 85)
+        TweenService:Create(Knob, TweenInfo.new(0.15), {Position = knobGoal}):Play()
+        TweenService:Create(SwitchBg, TweenInfo.new(0.15), {BackgroundColor3 = bgGoal}):Play()
+    end
+
+    local onToggle
+
+    Button.MouseButton1Click:Connect(function()
+        state = not state
+        setVisual(state)
+        if onToggle then onToggle(state) end
+    end)
+
+    return {
+        Row = Row,
+        SetState = function(value)
+            state = value
+            setVisual(value)
+        end,
+        GetState = function() return state end,
+        OnToggle = function(fn) onToggle = fn end,
+    }
+end
+
+local AutoThrowToggle = createToggle(1, "Auto Throw")
+
+AutoThrowToggle.OnToggle(function(value)
+    AutoThrow = value
+    if value then
+        task.spawn(autoThrowLoop)
+    end
+end)
